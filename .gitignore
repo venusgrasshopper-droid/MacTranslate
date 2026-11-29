@@ -410,3 +410,6 @@ messages.jsonl
 
 # Built by scripts/build-translation-helper.sh
 /src/assets/images/icons/mactranslate-translation-helper
+
+# OpenRouter key for Gemini composer translation (never commit)
+/src/helpers/openrouter-key.json

@@ -10,6 +10,10 @@ import {
   warmGoogleConnection,
 } from '../../helpers/google-translate';
 import {
+  translateWithGemini,
+  warmGeminiConnection,
+} from '../../helpers/gemini-translate';
+import {
   googleAvailable,
   translateItems,
   translateWithAlternatives,
@@ -36,6 +40,10 @@ interface ComposerState {
   translationReady?: boolean;
   pendingSend?: boolean;
   meaningRequest?: string;
+  // First Enter on Chinese asks for the final (Gemini) translation; the
+  // second Enter sends once it is shown.
+  finalWanted?: boolean;
+  finalReady?: boolean;
 }
 
 interface ComposerApplyResult {
@@ -52,6 +60,9 @@ type ComposerSentence = GoogleSentence & {
 type ComposerTranslation = TranslationResult & {
   engine?: string;
   sentences?: ComposerSentence[];
+  // The translation that will be sent (Gemini, or Google when Gemini fails).
+  final?: boolean;
+  finalNote?: string;
 };
 
 interface LiveTarget {
@@ -73,6 +84,8 @@ interface LiveTarget {
   failedUntil: Map<string, number>;
   composerText: string;
   composerTextAt: number;
+  finalInFlight: string;
+  finalResult: { text: string; result: ComposerTranslation } | null;
   voiceBusy: boolean;
   voiceDone: Set<string>;
 }
@@ -444,13 +457,24 @@ const composerBridgeScript = (service: string) =>
     const label=preview.querySelector('.mactranslate-composer-translation-label');
     const value=preview.querySelector('.mactranslate-composer-translation-text');
     const base=direction?directionLabel(direction):'中英自动翻译';
-    if(label)label.textContent=base;
+    const source=node?read(node):'';
+    const note=preview.dataset.mactranslateFinalSource===source?preview.dataset.mactranslateFinalNote||'':'';
+    if(label)label.textContent=note?base+' · '+note:base;
     if(value&&replaceValue)value.textContent=text;
   };
   // The user must have seen the translation of exactly this text before it can be sent.
   const previewShowing=(node,text)=>{
     const preview=document.querySelector('.mactranslate-composer-translation');
     return node.dataset.mactranslateTranslatedSource===text&&preview?.style.display!=='none'&&preview?.dataset.mactranslateAppliedSource===text&&Boolean(preview?.dataset.mactranslateAppliedText);
+  };
+  // Chinese: the first Enter replaces Google's preview with the final (Gemini)
+  // translation; only a shown final translation is sent by the next Enter.
+  const finalShowing=(node,text)=>previewShowing(node,text)&&document.querySelector('.mactranslate-composer-translation')?.dataset.mactranslateFinalSource===text;
+  const askFinal=(node,text,direction)=>{
+    window.__MACTRANSLATE_FINAL_WANTED__=text;
+    updatePreview(node,'','busy',direction,false);
+    const value=document.querySelector('.mactranslate-composer-translation .mactranslate-composer-translation-text');
+    if(value)value.style.opacity='.45';
   };
   const clearPreview=()=>{const preview=document.querySelector('.mactranslate-composer-translation');if(preview)preview.style.display='none';};
   const closeChoices=()=>document.querySelector('.mactranslate-choices')?.remove();
@@ -632,7 +656,7 @@ const composerBridgeScript = (service: string) =>
       if(direction!=='zh-en')return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if(!previewShowing(node,text)){updatePreview(node,'','busy',direction,false);return;}
+      if(!finalShowing(node,text)){askFinal(node,text,direction);return;}
       window.__MACTRANSLATE_PENDING_SEND_R14__={mode:'keyboard',source:text};
     },true);
     document.addEventListener('click',event=>{
@@ -646,7 +670,7 @@ const composerBridgeScript = (service: string) =>
       if(direction!=='zh-en')return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if(!previewShowing(node,text)){updatePreview(node,'','busy',direction,false);return;}
+      if(!finalShowing(node,text)){askFinal(node,text,direction);return;}
       window.__MACTRANSLATE_PENDING_SEND_R14__={mode:'click',source:text};
     },true);
   }
@@ -655,10 +679,14 @@ const composerBridgeScript = (service: string) =>
   const text=read(node);
   const direction=directionFor(text);
   const isComposing=Boolean(window.__MACTRANSLATE_COMPOSING_R14__);
+  if(window.__MACTRANSLATE_FINAL_WANTED__!==text)window.__MACTRANSLATE_FINAL_WANTED__=null;
   if(!text||!direction){
     delete node.dataset.mactranslateTranslatedSource;
     delete node.dataset.mactranslateTranslatedText;
     window.__MACTRANSLATE_PENDING_SEND_R14__=null;
+    // A sent or cleared message starts again from Google's preview.
+    const old=document.querySelector('.mactranslate-composer-translation');
+    if(old){delete old.dataset.mactranslateFinalSource;delete old.dataset.mactranslateFinalNote;delete old.dataset.mactranslateAppliedSource;}
     clearPreview();
   }else{
     const preview=ensurePreview(node);
@@ -675,6 +703,13 @@ const composerBridgeScript = (service: string) =>
       preview.dataset.mactranslateAppliedText=node.dataset.mactranslateTranslatedText||'';
       preview.dataset.mactranslateAppliedSource=text;
     }
+    // Dimmed while the final translation of this text is on its way.
+    const shown=preview?.querySelector('.mactranslate-composer-translation-text');
+    if(shown){
+      const waiting=window.__MACTRANSLATE_FINAL_WANTED__===text&&preview.dataset.mactranslateFinalSource!==text;
+      const opacity=waiting?'0.45':'';
+      if(shown.style.opacity!==opacity)shown.style.opacity=opacity;
+    }
   }
   const pending=window.__MACTRANSLATE_PENDING_SEND_R14__;
   if(pending?.source!==text)window.__MACTRANSLATE_PENDING_SEND_R14__=null;
@@ -687,6 +722,8 @@ const composerBridgeScript = (service: string) =>
     isComposing,
     translationReady:node.dataset.mactranslateTranslatedSource===text&&Boolean(node.dataset.mactranslateTranslatedText)&&Boolean(appliedReady),
     pendingSend:activePending?.source===text?String(activePending.mode||''):'',
+    finalWanted:window.__MACTRANSLATE_FINAL_WANTED__===text,
+    finalReady:Boolean(appliedReady)&&preview?.dataset.mactranslateFinalSource===text,
     meaningRequest:(()=>{const request=window.__MACTRANSLATE_MEANING_REQUEST__||'';window.__MACTRANSLATE_MEANING_REQUEST__='';return request;})(),
   };
 })()
@@ -866,9 +903,16 @@ const composerApplyScript = (
   const label=preview?.querySelector('.mactranslate-composer-translation-label');
   const chineseSource=/[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/u.test(sourceText);
   const direction=chineseSource?'中文 → English':'English → 中文';
-  const failed=translated.status!=='ok'||!translated.translatedText;
+  // Once the final translation is shown, a later Google result for the same
+  // text (preview poll, failure, block) leaves it as it is.
+  const keepFinal=!translated.final&&preview?.dataset.mactranslateFinalSource===sourceText&&preview?.dataset.mactranslateAppliedSource===sourceText&&Boolean(preview?.dataset.mactranslateAppliedText);
+  const failed=!keepFinal&&(translated.status!=='ok'||!translated.translatedText);
+  if(translated.final){
+    window.__MACTRANSLATE_FINAL_WANTED__=null;
+    if(value)value.style.opacity='';
+  }
   // English is sent as typed; only Chinese has to come out as clean English.
-  const blocked=!chineseSource?'':failed
+  const blocked=!chineseSource||keepFinal?'':failed
     ? (translated.message||'翻译失败')
     : /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/u.test(translated.translatedText) ? '译文仍含中文' : '';
   if(failed&&!chineseSource){
@@ -886,13 +930,28 @@ const composerApplyScript = (
     return {applied:true};
   }
   node.dataset.mactranslateTranslatedSource=sourceText;
-  node.dataset.mactranslateTranslatedText=translated.translatedText;
-  if(label)label.textContent=direction;
+  node.dataset.mactranslateTranslatedText=keepFinal?preview.dataset.mactranslateAppliedText:translated.translatedText;
+  // Google's preview while typing; the final translation replaces it once
+  // (later edits in the preview are kept and sent).
+  const render=Boolean(preview)&&!keepFinal&&(preview.dataset.mactranslateAppliedSource!==sourceText||(Boolean(translated.final)&&preview.dataset.mactranslateFinalSource!==sourceText));
   if(preview){
     preview.style.borderLeftColor='#0a84ff';
     delete preview.dataset.mactranslateBlockedSource;
-    preview.dataset.mactranslateEngine=translated.engine||'Google';
-    if(preview.dataset.mactranslateAppliedSource!==sourceText){
+    if(render){
+      preview.dataset.mactranslateEngine=translated.engine||'Google';
+      if(translated.final){
+        preview.dataset.mactranslateFinalSource=sourceText;
+        preview.dataset.mactranslateFinalNote=translated.finalNote||'';
+      }else{
+        delete preview.dataset.mactranslateFinalSource;
+        delete preview.dataset.mactranslateFinalNote;
+      }
+    }
+  }
+  const finalNote=preview?.dataset.mactranslateFinalSource===sourceText?preview.dataset.mactranslateFinalNote||'':'';
+  if(label)label.textContent=finalNote?direction+' · '+finalNote:direction;
+  if(preview){
+    if(render){
       if(value){
         value.textContent='';
         // Without Google's sentences (e.g. Apple's translation) the English is
@@ -1007,6 +1066,76 @@ const scheduleComposer = (
   }, delay);
 };
 
+// Choice meanings and the hover meaning of each English sentence, filled in
+// after the preview is shown.
+const fillComposerMeanings = (
+  contents: WebContents,
+  text: string,
+  direction: string,
+  result: ComposerTranslation,
+) => {
+  if (result.sentences?.length && googleAvailable()) {
+    void fillChoiceMeanings(contents, text, result.sentences).catch(() => {});
+  }
+  if (direction === 'zh-en' && result.status === 'ok') {
+    void contents
+      .executeJavaScript(
+        `[...document.querySelectorAll('.mactranslate-composer-translation .mactranslate-sentence')].map(span=>span.textContent)`,
+        true,
+      )
+      .then(sentences =>
+        fillSentenceMeanings(contents, Array.isArray(sentences) ? sentences : []),
+      )
+      .catch(() => {});
+  }
+};
+
+const HAN_TEXT = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/u;
+
+// First Enter on Chinese: Gemini's translation replaces Google's preview.
+// When Gemini fails or takes longer than 15 s, Google's translation is shown
+// instead, labelled 改用谷歌翻译. Runs beside the composer loop, so typing
+// keeps its Google preview meanwhile.
+const finishFinal = async (
+  service: string,
+  contents: WebContents,
+  text: string,
+) => {
+  try {
+    const gemini = await translateWithGemini(text);
+    const result: ComposerTranslation =
+      gemini.ok && gemini.text && !HAN_TEXT.test(gemini.text)
+        ? {
+            id: 'composer',
+            originalText: text,
+            status: 'ok',
+            translatedText: gemini.text,
+            sourceLanguage: 'zh-Hans',
+            targetLanguage: 'en',
+            engine: 'Gemini',
+            final: true,
+          }
+        : {
+            ...(await translateComposer(text, 'zh-en')),
+            final: true,
+            finalNote: '改用谷歌翻译',
+          };
+    const target = liveTargets.get(contents.id);
+    if (!target || contents.isDestroyed()) return;
+    if (result.status === 'ok') target.finalResult = { text, result };
+    await contents.executeJavaScript(
+      composerApplyScript(service, text, result),
+      true,
+    );
+    fillComposerMeanings(contents, text, 'zh-en', result);
+  } catch {
+    // The page may navigate mid-flight; the next Enter asks again.
+  } finally {
+    const target = liveTargets.get(contents.id);
+    if (target?.finalInFlight === text) target.finalInFlight = '';
+  }
+};
+
 const processComposer = async (service: string, contents: WebContents) => {
   const target = liveTargets.get(contents.id);
   if (!target || contents.isDestroyed()) return;
@@ -1029,8 +1158,18 @@ const processComposer = async (service: string, contents: WebContents) => {
     if (!text || !state?.direction) return;
     if (text !== target.composerText) {
       if (!target.composerText) warmGoogleConnection();
+      if (state.direction === 'zh-en') warmGeminiConnection();
       target.composerText = text;
       target.composerTextAt = Date.now();
+    }
+    if (
+      state.direction === 'zh-en' &&
+      state.finalWanted &&
+      !state.finalReady &&
+      target.finalInFlight !== text
+    ) {
+      target.finalInFlight = text;
+      void finishFinal(service, contents, text);
     }
     if (
       !state.pendingSend &&
@@ -1042,7 +1181,14 @@ const processComposer = async (service: string, contents: WebContents) => {
     if (service === 'signal' && state.isComposing) return;
     if (state.translationReady && !state.pendingSend) return;
 
-    const result = await translateComposer(text, state.direction);
+    // Sending a shown final translation needs no new request.
+    const shownFinal =
+      state.pendingSend &&
+      state.finalReady &&
+      target.finalResult?.text === text
+        ? target.finalResult.result
+        : null;
+    const result = shownFinal ?? (await translateComposer(text, state.direction));
     if (!result || contents.isDestroyed()) return;
 
     const applied: ComposerApplyResult | null =
@@ -1050,23 +1196,7 @@ const processComposer = async (service: string, contents: WebContents) => {
         composerApplyScript(service, text, result),
         true,
       );
-    if (result.sentences?.length && googleAvailable()) {
-      void fillChoiceMeanings(contents, text, result.sentences).catch(() => {});
-    }
-    if (state.direction === 'zh-en' && result.status === 'ok') {
-      void contents
-        .executeJavaScript(
-          `[...document.querySelectorAll('.mactranslate-composer-translation .mactranslate-sentence')].map(span=>span.textContent)`,
-          true,
-        )
-        .then(sentences =>
-          fillSentenceMeanings(
-            contents,
-            Array.isArray(sentences) ? sentences : [],
-          ),
-        )
-        .catch(() => {});
-    }
+    fillComposerMeanings(contents, text, state.direction, result);
     if (!applied?.send || contents.isDestroyed()) return;
 
     if (typeof applied.outgoing === 'string' && applied.outgoing.trim()) {
@@ -1582,6 +1712,8 @@ export const armLiveMessageTranslation = (
       failedUntil: new Map(),
       composerText: '',
       composerTextAt: 0,
+      finalInFlight: '',
+      finalResult: null,
       voiceBusy: false,
       voiceDone: new Set(),
     };
