@@ -467,8 +467,8 @@ const composerBridgeScript = (service: string) =>
     const preview=document.querySelector('.mactranslate-composer-translation');
     return node.dataset.mactranslateTranslatedSource===text&&preview?.style.display!=='none'&&preview?.dataset.mactranslateAppliedSource===text&&Boolean(preview?.dataset.mactranslateAppliedText);
   };
-  // Chinese: the first Enter replaces Google's preview with the final (Gemini)
-  // translation; only a shown final translation is sent by the next Enter.
+  // Chinese: the first Enter shows the final (Gemini) translation; only a
+  // shown final translation is sent by the next Enter.
   const finalShowing=(node,text)=>previewShowing(node,text)&&document.querySelector('.mactranslate-composer-translation')?.dataset.mactranslateFinalSource===text;
   const askFinal=(node,text,direction)=>{
     window.__MACTRANSLATE_FINAL_WANTED__=text;
@@ -684,9 +684,12 @@ const composerBridgeScript = (service: string) =>
     delete node.dataset.mactranslateTranslatedSource;
     delete node.dataset.mactranslateTranslatedText;
     window.__MACTRANSLATE_PENDING_SEND_R14__=null;
-    // A sent or cleared message starts again from Google's preview.
+    // A sent or cleared message starts again with no preview.
     const old=document.querySelector('.mactranslate-composer-translation');
     if(old){delete old.dataset.mactranslateFinalSource;delete old.dataset.mactranslateFinalNote;delete old.dataset.mactranslateAppliedSource;}
+    clearPreview();
+  }else if(direction==='zh-en'&&window.__MACTRANSLATE_FINAL_WANTED__!==text&&!['mactranslateFinalSource','mactranslateBlockedSource'].some(key=>document.querySelector('.mactranslate-composer-translation')?.dataset[key]===text)){
+    // Chinese has no preview while typing: the first Enter shows Gemini's translation.
     clearPreview();
   }else{
     const preview=ensurePreview(node);
@@ -703,12 +706,13 @@ const composerBridgeScript = (service: string) =>
       preview.dataset.mactranslateAppliedText=node.dataset.mactranslateTranslatedText||'';
       preview.dataset.mactranslateAppliedSource=text;
     }
-    // Dimmed while the final translation of this text is on its way.
+    // Dimmed placeholder while Gemini's translation of this text is on its way.
     const shown=preview?.querySelector('.mactranslate-composer-translation-text');
     if(shown){
       const waiting=window.__MACTRANSLATE_FINAL_WANTED__===text&&preview.dataset.mactranslateFinalSource!==text;
       const opacity=waiting?'0.45':'';
       if(shown.style.opacity!==opacity)shown.style.opacity=opacity;
+      if(waiting&&shown.textContent!=='Gemini 翻译中…')shown.textContent='Gemini 翻译中…';
     }
   }
   const pending=window.__MACTRANSLATE_PENDING_SEND_R14__;
@@ -931,8 +935,8 @@ const composerApplyScript = (
   }
   node.dataset.mactranslateTranslatedSource=sourceText;
   node.dataset.mactranslateTranslatedText=keepFinal?preview.dataset.mactranslateAppliedText:translated.translatedText;
-  // Google's preview while typing; the final translation replaces it once
-  // (later edits in the preview are kept and sent).
+  // English: Google's reference preview while typing. Chinese: the final
+  // translation is rendered once (later edits in the preview are kept and sent).
   const render=Boolean(preview)&&!keepFinal&&(preview.dataset.mactranslateAppliedSource!==sourceText||(Boolean(translated.final)&&preview.dataset.mactranslateFinalSource!==sourceText));
   if(preview){
     preview.style.borderLeftColor='#0a84ff';
@@ -1092,10 +1096,9 @@ const fillComposerMeanings = (
 
 const HAN_TEXT = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/u;
 
-// First Enter on Chinese: Gemini's translation replaces Google's preview.
+// First Enter on Chinese: Gemini's translation is shown in the preview.
 // When Gemini fails or takes longer than 15 s, Google's translation is shown
-// instead, labelled 改用谷歌翻译. Runs beside the composer loop, so typing
-// keeps its Google preview meanwhile.
+// instead, labelled 改用谷歌翻译. Runs beside the composer loop.
 const finishFinal = async (
   service: string,
   contents: WebContents,
@@ -1171,6 +1174,8 @@ const processComposer = async (service: string, contents: WebContents) => {
       target.finalInFlight = text;
       void finishFinal(service, contents, text);
     }
+    // Chinese gets no Google preview while typing; only Gemini on Enter.
+    if (state.direction === 'zh-en' && !state.pendingSend) return;
     if (
       !state.pendingSend &&
       Date.now() - target.composerTextAt < COMPOSER_SETTLE_MS
