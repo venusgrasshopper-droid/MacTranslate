@@ -10,6 +10,10 @@ import {
   warmGoogleConnection,
 } from '../../helpers/google-translate';
 import {
+  type ComposerEngine,
+  getComposerEngine,
+} from '../../helpers/composer-engine';
+import {
   translateWithGemini,
   warmGeminiConnection,
 } from '../../helpers/gemini-translate';
@@ -43,10 +47,12 @@ interface ComposerState {
   // First Enter on Chinese asks for the final (Gemini) translation; the
   // second Enter sends once it is shown.
   finalWanted?: boolean;
+  finalFollow?: boolean;
   finalReady?: boolean;
 }
 
 interface ComposerApplyResult {
+  applied?: boolean;
   send?: 'click' | 'enter' | false;
   outgoing?: string;
   x?: number;
@@ -85,6 +91,7 @@ interface LiveTarget {
   composerText: string;
   composerTextAt: number;
   finalInFlight: string;
+  finalTried: string;
   finalResult: { text: string; result: ComposerTranslation } | null;
   voiceBusy: boolean;
   voiceDone: Set<string>;
@@ -122,6 +129,9 @@ const COMPOSER_POLL_MS = 16;
 const COMPOSER_KICK_DELAY_MS = 0;
 // Wait until typing pauses before asking Google, so it is not hit per keystroke.
 const COMPOSER_SETTLE_MS = 250;
+// Gemini: once its translation is shown, an edit of the Chinese is translated
+// again by itself after typing pauses this long.
+const FINAL_FOLLOW_SETTLE_MS = 1000;
 
 const translatableText = (value: string): boolean => {
   const text = value.trim();
@@ -350,10 +360,13 @@ const applyScript = (
 })()
 `;
 
-const composerBridgeScript = (service: string) =>
+const composerBridgeScript = (service: string, engine: ComposerEngine) =>
   String.raw`
 (() => {
   const service=${JSON.stringify(service)};
+  // Translation for outgoing Chinese, chosen in the app menu (发送翻译).
+  const engine=${JSON.stringify(engine)};
+  if(window.__MACTRANSLATE_ENGINE__!==engine){window.__MACTRANSLATE_ENGINE__=engine;window.__MACTRANSLATE_FINAL_WANTED__=null;window.__MACTRANSLATE_FINAL_FOLLOW__=false;}
   const clean=value=>String(value??'')
     .replace(/[\u200B\u200C\u200D\u2060\uFEFF]/g,'')
     .replace(/\u00a0/g,' ')
@@ -460,11 +473,14 @@ const composerBridgeScript = (service: string) =>
     const preview=document.querySelector('.mactranslate-composer-translation');
     return node.dataset.mactranslateTranslatedSource===text&&preview?.style.display!=='none'&&preview?.dataset.mactranslateAppliedSource===text&&Boolean(preview?.dataset.mactranslateAppliedText);
   };
-  // Chinese: the first Enter shows the final (Gemini) translation; only a
-  // shown final translation is sent by the next Enter.
+  // Chinese with Gemini: the first Enter shows Gemini's translation; only a
+  // shown final translation is sent by the next Enter. With Google: Google's
+  // preview while typing, and Enter sends it once it shows this text.
   const finalShowing=(node,text)=>previewShowing(node,text)&&document.querySelector('.mactranslate-composer-translation')?.dataset.mactranslateFinalSource===text;
   const askFinal=(node,text,direction)=>{
     window.__MACTRANSLATE_FINAL_WANTED__=text;
+    // From now on until this message is sent, edits of the Chinese are translated again by themselves.
+    window.__MACTRANSLATE_FINAL_FOLLOW__=true;
     updatePreview(node,'','busy',direction,false);
     const value=document.querySelector('.mactranslate-composer-translation .mactranslate-composer-translation-text');
     if(value)value.style.opacity='.45';
@@ -649,7 +665,8 @@ const composerBridgeScript = (service: string) =>
       if(direction!=='zh-en')return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if(!finalShowing(node,text)){askFinal(node,text,direction);return;}
+      if(window.__MACTRANSLATE_ENGINE__==='google'){if(!previewShowing(node,text)){updatePreview(node,'','busy',direction,false);return;}}
+      else if(!finalShowing(node,text)){askFinal(node,text,direction);return;}
       window.__MACTRANSLATE_PENDING_SEND_R14__={mode:'keyboard',source:text};
     },true);
     document.addEventListener('click',event=>{
@@ -663,7 +680,8 @@ const composerBridgeScript = (service: string) =>
       if(direction!=='zh-en')return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if(!finalShowing(node,text)){askFinal(node,text,direction);return;}
+      if(window.__MACTRANSLATE_ENGINE__==='google'){if(!previewShowing(node,text)){updatePreview(node,'','busy',direction,false);return;}}
+      else if(!finalShowing(node,text)){askFinal(node,text,direction);return;}
       window.__MACTRANSLATE_PENDING_SEND_R14__={mode:'click',source:text};
     },true);
   }
@@ -677,11 +695,12 @@ const composerBridgeScript = (service: string) =>
     delete node.dataset.mactranslateTranslatedSource;
     delete node.dataset.mactranslateTranslatedText;
     window.__MACTRANSLATE_PENDING_SEND_R14__=null;
+    window.__MACTRANSLATE_FINAL_FOLLOW__=false;
     // A sent or cleared message starts again with no preview.
     const old=document.querySelector('.mactranslate-composer-translation');
     if(old){delete old.dataset.mactranslateFinalSource;delete old.dataset.mactranslateFinalNote;delete old.dataset.mactranslateAppliedSource;}
     clearPreview();
-  }else if(direction==='zh-en'&&window.__MACTRANSLATE_FINAL_WANTED__!==text&&!['mactranslateFinalSource','mactranslateBlockedSource'].some(key=>document.querySelector('.mactranslate-composer-translation')?.dataset[key]===text)){
+  }else if(direction==='zh-en'&&engine!=='google'&&!window.__MACTRANSLATE_FINAL_FOLLOW__&&window.__MACTRANSLATE_FINAL_WANTED__!==text&&!['mactranslateFinalSource','mactranslateBlockedSource'].some(key=>document.querySelector('.mactranslate-composer-translation')?.dataset[key]===text)){
     // Chinese has no preview while typing: the first Enter shows Gemini's translation.
     clearPreview();
   }else{
@@ -702,10 +721,11 @@ const composerBridgeScript = (service: string) =>
     // Dimmed placeholder while Gemini's translation of this text is on its way.
     const shown=preview?.querySelector('.mactranslate-composer-translation-text');
     if(shown){
-      const waiting=window.__MACTRANSLATE_FINAL_WANTED__===text&&preview.dataset.mactranslateFinalSource!==text;
+      const waiting=engine!=='google'&&direction==='zh-en'&&(window.__MACTRANSLATE_FINAL_WANTED__===text||Boolean(window.__MACTRANSLATE_FINAL_FOLLOW__))&&preview.dataset.mactranslateFinalSource!==text&&preview.dataset.mactranslateBlockedSource!==text;
       const opacity=waiting?'0.45':'';
       if(shown.style.opacity!==opacity)shown.style.opacity=opacity;
-      if(waiting&&shown.textContent!=='Gemini 翻译中…')shown.textContent='Gemini 翻译中…';
+      // The earlier translation stays, dimmed, while the edited Chinese is translated.
+      if(waiting&&!preview.dataset.mactranslateFinalSource&&shown.textContent!=='Gemini 翻译中…')shown.textContent='Gemini 翻译中…';
     }
   }
   const pending=window.__MACTRANSLATE_PENDING_SEND_R14__;
@@ -720,6 +740,7 @@ const composerBridgeScript = (service: string) =>
     translationReady:node.dataset.mactranslateTranslatedSource===text&&Boolean(node.dataset.mactranslateTranslatedText)&&Boolean(appliedReady),
     pendingSend:activePending?.source===text?String(activePending.mode||''):'',
     finalWanted:window.__MACTRANSLATE_FINAL_WANTED__===text,
+    finalFollow:engine!=='google'&&direction==='zh-en'&&Boolean(window.__MACTRANSLATE_FINAL_FOLLOW__),
     finalReady:Boolean(appliedReady)&&preview?.dataset.mactranslateFinalSource===text,
     meaningRequest:(()=>{const request=window.__MACTRANSLATE_MEANING_REQUEST__||'';window.__MACTRANSLATE_MEANING_REQUEST__='';return request;})(),
   };
@@ -1116,13 +1137,16 @@ const finishFinal = async (
             final: true,
             finalNote: '改用谷歌翻译',
           };
+    if (!liveTargets.has(contents.id) || contents.isDestroyed()) return;
+    const applied: ComposerApplyResult | null =
+      await contents.executeJavaScript(
+        composerApplyScript(service, text, result),
+        true,
+      );
+    // A translation of text that was edited meanwhile is dropped.
+    if (!applied?.applied) return;
     const target = liveTargets.get(contents.id);
-    if (!target || contents.isDestroyed()) return;
-    if (result.status === 'ok') target.finalResult = { text, result };
-    await contents.executeJavaScript(
-      composerApplyScript(service, text, result),
-      true,
-    );
+    if (target && result.status === 'ok') target.finalResult = { text, result };
     fillComposerMeanings(contents, text, 'zh-en', result);
   } catch {
     // The page may navigate mid-flight; the next Enter asks again.
@@ -1141,8 +1165,9 @@ const processComposer = async (service: string, contents: WebContents) => {
   }
   target.composerBusy = true;
   try {
+    const engine = getComposerEngine();
     const state: ComposerState | null = await contents.executeJavaScript(
-      composerBridgeScript(service),
+      composerBridgeScript(service, engine),
       true,
     );
     if (state?.meaningRequest) {
@@ -1154,21 +1179,29 @@ const processComposer = async (service: string, contents: WebContents) => {
     if (!text || !state?.direction) return;
     if (text !== target.composerText) {
       if (!target.composerText) warmGoogleConnection();
-      if (state.direction === 'zh-en') warmGeminiConnection();
+      if (state.direction === 'zh-en' && engine === 'gemini') {
+        warmGeminiConnection();
+      }
       target.composerText = text;
       target.composerTextAt = Date.now();
     }
-    if (
-      state.direction === 'zh-en' &&
-      state.finalWanted &&
-      !state.finalReady &&
-      target.finalInFlight !== text
-    ) {
-      target.finalInFlight = text;
-      void finishFinal(service, contents, text);
+    const gemini = engine === 'gemini' && state.direction === 'zh-en';
+    if (gemini && !state.finalReady && target.finalInFlight !== text) {
+      // Enter asks at once; an edit after the first Enter asks by itself once
+      // typing pauses, one request per text.
+      const followEdit =
+        state.finalFollow &&
+        !state.isComposing &&
+        target.finalTried !== text &&
+        Date.now() - target.composerTextAt >= FINAL_FOLLOW_SETTLE_MS;
+      if (state.finalWanted || followEdit) {
+        target.finalInFlight = text;
+        target.finalTried = text;
+        void finishFinal(service, contents, text);
+      }
     }
-    // Chinese gets no Google preview while typing; only Gemini on Enter.
-    if (state.direction === 'zh-en' && !state.pendingSend) return;
+    // With Gemini, Chinese gets no Google preview while typing.
+    if (gemini && !state.pendingSend) return;
     if (
       !state.pendingSend &&
       Date.now() - target.composerTextAt < COMPOSER_SETTLE_MS
@@ -1711,6 +1744,7 @@ export const armLiveMessageTranslation = (
       composerText: '',
       composerTextAt: 0,
       finalInFlight: '',
+      finalTried: '',
       finalResult: null,
       voiceBusy: false,
       voiceDone: new Set(),

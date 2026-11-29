@@ -694,6 +694,9 @@ function titleBarTemplateFactory(
 class FranzMenu implements StoresProps {
   @observable currentTemplate: MenuItemConstructorOptions[];
 
+  // Translation for outgoing Chinese (MacTranslate menu → 发送翻译).
+  @observable composerEngine: 'gemini' | 'google';
+
   actions: any;
 
   stores: RealStores;
@@ -702,14 +705,32 @@ class FranzMenu implements StoresProps {
     this.stores = stores;
     this.actions = actions;
     this.currentTemplate = [];
+    this.composerEngine = 'gemini';
 
     makeObservable(this);
+
+    void ipcRenderer
+      .invoke('composer-engine:get')
+      .then(engine => this._setComposerEngine(engine))
+      .catch(() => {});
 
     setTimeout(() => autorun(this._build.bind(this)), 10);
   }
 
   @action _setCurrentTemplate(tpl: MenuItemConstructorOptions[]): void {
     this.currentTemplate = tpl;
+  }
+
+  @action _setComposerEngine(engine: unknown): void {
+    this.composerEngine = engine === 'google' ? 'google' : 'gemini';
+  }
+
+  _chooseComposerEngine(engine: 'gemini' | 'google'): void {
+    this._setComposerEngine(engine);
+    void ipcRenderer
+      .invoke('composer-engine:set', engine)
+      .then(saved => this._setComposerEngine(saved))
+      .catch(() => {});
   }
 
   rebuild(): void {
@@ -952,6 +973,24 @@ class FranzMenu implements StoresProps {
           click: () => {
             void ipcRenderer.invoke('message-recognition:open-message-file');
           },
+        },
+        {
+          label: '发送翻译',
+          visible: !locked,
+          submenu: [
+            {
+              label: 'Gemini（默认）',
+              type: 'radio',
+              checked: this.composerEngine !== 'google',
+              click: () => this._chooseComposerEngine('gemini'),
+            },
+            {
+              label: '谷歌翻译',
+              type: 'radio',
+              checked: this.composerEngine === 'google',
+              click: () => this._chooseComposerEngine('google'),
+            },
+          ],
         },
         {
           label: intl.formatMessage(menuItems.checkForUpdates),
