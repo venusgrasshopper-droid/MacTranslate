@@ -436,15 +436,8 @@ const composerBridgeScript = (service: string) =>
       preview.appendChild(header);
       const value=document.createElement('div');
       value.className='mactranslate-composer-translation-text';
-      value.contentEditable='true';
-      value.spellcheck=true;
-      value.style.cssText='outline:none;min-height:18px;user-select:text;cursor:text;';
-      value.addEventListener('input',()=>{
-        const active=composer();
-        const activeSource=active?read(active):'';
-        preview.dataset.mactranslateAppliedText=clean(value.innerText||value.textContent);
-        preview.dataset.mactranslateAppliedSource=activeSource;
-      });
+      // Read-only: a stray click or key cannot change what is sent.
+      value.style.cssText='outline:none;min-height:18px;user-select:text;cursor:default;';
       preview.appendChild(value);
       (document.body||document.documentElement).appendChild(preview);
     }
@@ -936,7 +929,7 @@ const composerApplyScript = (
   node.dataset.mactranslateTranslatedSource=sourceText;
   node.dataset.mactranslateTranslatedText=keepFinal?preview.dataset.mactranslateAppliedText:translated.translatedText;
   // English: Google's reference preview while typing. Chinese: the final
-  // translation is rendered once (later edits in the preview are kept and sent).
+  // translation is rendered once (a picked choice is kept and sent).
   const render=Boolean(preview)&&!keepFinal&&(preview.dataset.mactranslateAppliedSource!==sourceText||(Boolean(translated.final)&&preview.dataset.mactranslateFinalSource!==sourceText));
   if(preview){
     preview.style.borderLeftColor='#0a84ff';
@@ -973,7 +966,7 @@ const composerApplyScript = (
             span.dataset.choices=JSON.stringify(sentence.choices);
             span.textContent=sentence.text;
             // Each sentence is visibly separate so it is clear which one a click changes.
-            span.style.cssText='border-bottom:1px dashed rgba(10,132,255,.6);border-radius:3px;padding:0 2px;margin-right:3px;cursor:'+(sentence.choices.length?'pointer':'text')+';';
+            span.style.cssText='border-bottom:1px dashed rgba(10,132,255,.6);border-radius:3px;padding:0 2px;margin-right:3px;cursor:'+(sentence.choices.length?'pointer':'default')+';';
             span.addEventListener('mouseenter',()=>{span.style.background='rgba(10,132,255,.16)';});
             span.addEventListener('mouseleave',()=>{span.style.background='';});
             value.appendChild(span);
