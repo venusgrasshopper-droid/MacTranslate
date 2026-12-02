@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -607,12 +608,12 @@ const composerBridgeScript = (service: string, engine: ComposerEngine) =>
   const isSearchField=field=>field.matches?.('input[type="search"],[role="searchbox"]')||/search|搜索/i.test((field.getAttribute?.('aria-label')||'')+' '+(field.getAttribute?.('placeholder')||'')+' '+(field.getAttribute?.('data-placeholder')||'')+' '+(field.getAttribute?.('title')||''));
   const editableFrom=node=>node?.closest?.('textarea,input,[contenteditable="true"],[contenteditable="plaintext-only"]')||null;
   const hasChinese=text=>directionFor(text)==='zh-en';
-  const warnChinese=field=>{
+  const warnChinese=(field,message)=>{
     document.querySelector('.mactranslate-chinese-blocked')?.remove();
-    const rect=field.getBoundingClientRect?.();
+    const rect=field?.isConnected?field.getBoundingClientRect?.():null;
     const note=document.createElement('div');
     note.className='mactranslate-chinese-blocked';
-    note.textContent='内容含中文，禁止发送';
+    note.textContent=message||'内容含中文，禁止发送';
     note.style.cssText='position:fixed;z-index:2147483647;padding:4px 10px;border-radius:6px;background:#ff3b30;color:#fff;font:12px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;pointer-events:none;';
     note.style.left=Math.max(8,rect?.left||8)+'px';
     note.style.top=Math.max(8,(rect?.top||40)-30)+'px';
@@ -660,6 +661,28 @@ const composerBridgeScript = (service: string, engine: ComposerEngine) =>
       event.stopImmediatePropagation();
       warnChinese(field);
     },true);
+  }
+  // Files whose names hold Chinese are not attached, also when the page picks
+  // them through an input that is not in the document (Telegram), which the
+  // page-wide guard cannot see.
+  if(!window.__MACTRANSLATE_FILE_GUARD__){
+    window.__MACTRANSLATE_FILE_GUARD__=true;
+    const watchFiles=input=>{
+      if(!(input instanceof HTMLInputElement)||input.type!=='file'||input.__mactranslateFileGuard)return;
+      input.__mactranslateFileGuard=true;
+      input.addEventListener('change',event=>{
+        if(![...(input.files||[])].some(file=>hasChinese(file.name)))return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        input.value='';
+        warnChinese(input.isConnected?input:composer(),'文件名含中文，禁止发送');
+      },true);
+    };
+    for(const name of ['click','showPicker']){
+      const original=HTMLInputElement.prototype[name]||HTMLElement.prototype[name];
+      if(typeof original!=='function')continue;
+      HTMLInputElement.prototype[name]=function(...args){watchFiles(this);return original.apply(this,args);};
+    }
   }
   if(!window.__MACTRANSLATE_COMPOSER_BRIDGE_R14__){
     window.__MACTRANSLATE_COMPOSER_BRIDGE_R14__=true;
@@ -1830,11 +1853,42 @@ const processTarget = async (service: string, contents: WebContents) => {
   }
 };
 
+// Signal runs its own preload, so the page-wide Chinese guard that every other
+// service page gets from webview/recipe is injected into it here.
+let pageGuardSource: string | null | undefined;
+const pageGuardScript = () => {
+  if (pageGuardSource === undefined) {
+    try {
+      const code = readFileSync(
+        join(__dirname, '..', '..', 'webview', 'chinese-send-guard.js'),
+        'utf8',
+      );
+      pageGuardSource = `(()=>{const module={exports:{}};const exports=module.exports;\n${code}\n})();`;
+    } catch {
+      pageGuardSource = null;
+    }
+  }
+  return pageGuardSource;
+};
+const guardedContents = new WeakSet<WebContents>();
+const armPageGuard = (contents: WebContents) => {
+  if (guardedContents.has(contents)) return;
+  guardedContents.add(contents);
+  const inject = () => {
+    const script = pageGuardScript();
+    if (!script || contents.isDestroyed()) return;
+    contents.executeJavaScript(script).catch(() => {});
+  };
+  inject();
+  contents.on('dom-ready', inject);
+};
+
 export const armLiveMessageTranslation = (
   service: string,
   contents: WebContents,
 ) => {
   if (contents.isDestroyed()) return;
+  if (service === 'signal') armPageGuard(contents);
   let target = liveTargets.get(contents.id);
   if (!target) {
     target = {
