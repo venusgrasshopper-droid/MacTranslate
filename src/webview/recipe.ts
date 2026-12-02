@@ -19,6 +19,8 @@ import RecipeWebview from './lib/RecipeWebview';
 import Userscript from './lib/Userscript';
 
 import BadgeHandler from './badge';
+// Must stay first among the page hooks: blocks any send containing Chinese.
+import './chinese-send-guard';
 import contextMenu from './contextMenu';
 import {
   darkModeStyleExists,

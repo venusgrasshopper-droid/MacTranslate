@@ -53,8 +53,9 @@ interface ComposerState {
 
 interface ComposerApplyResult {
   applied?: boolean;
-  send?: 'click' | 'enter' | false;
+  send?: 'click' | 'keyboard' | 'enter' | false;
   outgoing?: string;
+  expected?: string;
   x?: number;
   y?: number;
 }
@@ -616,23 +617,36 @@ const composerBridgeScript = (service: string, engine: ComposerEngine) =>
   if(!window.__MACTRANSLATE_CHINESE_GUARD_R32__){
     window.__MACTRANSLATE_CHINESE_GUARD_R32__=true;
     document.addEventListener('keydown',event=>{
-      if(window.__MACTRANSLATE_SEND_BYPASS_R14__)return;
-      if(event.key!=='Enter'||event.shiftKey||event.isComposing||window.__MACTRANSLATE_COMPOSING_R14__)return;
+      if(event.key!=='Enter'||event.shiftKey||event.isComposing||event.keyCode===229)return;
+      // A real Enter outside IME composition: no composition is in progress.
+      window.__MACTRANSLATE_COMPOSING_R14__=false;
       const field=editableFrom(event.target);
       if(!field||isSearchField(field)||!hasChinese(read(field)))return;
-      if(field===composer()&&!event.altKey&&!event.ctrlKey&&!event.metaKey)return;
+      // The main composer's plain Enter goes to translate-then-send. During our
+      // own send, Chinese still in the box means the English did not replace
+      // it, so that Enter is blocked as well.
+      if(field===composer()&&!event.altKey&&!event.ctrlKey&&!event.metaKey&&!window.__MACTRANSLATE_SEND_BYPASS_R14__)return;
       event.preventDefault();
       event.stopImmediatePropagation();
       warnChinese(field);
     },true);
     document.addEventListener('click',event=>{
-      if(window.__MACTRANSLATE_SEND_BYPASS_R14__)return;
       const button=event.target.closest?.('button,[role="button"],span[data-icon]');
       if(!button)return;
       const name=((button.getAttribute('aria-label')||'')+' '+(button.getAttribute('data-icon')||'')+' '+(button.getAttribute('data-tid')||'')+' '+(button.getAttribute('data-testid')||'')+' '+(button.getAttribute('title')||'')+' '+String(button.className||'')).toLowerCase();
       if(!/send|发送/.test(name))return;
       const main=composer();
-      if(main&&hasChinese(read(main)))return;
+      if(main&&hasChinese(read(main))){
+        // Only the send button the translate-then-send flow knows may go on
+        // (it translates first); any other send control, or our own send
+        // whose replacement failed, is blocked.
+        const own=sendButton();
+        if(!window.__MACTRANSLATE_SEND_BYPASS_R14__&&own&&(event.target===own||own.contains?.(event.target)))return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        warnChinese(main);
+        return;
+      }
       const scope=button.closest('[role="dialog"],[aria-modal="true"]')||document;
       const field=[...scope.querySelectorAll('textarea,input,[contenteditable="true"],[contenteditable="plaintext-only"]')]
         .find(item=>!isSearchField(item)&&!item.closest('.mactranslate-composer-translation')&&item.getClientRects().length&&hasChinese(read(item)));
@@ -644,6 +658,9 @@ const composerBridgeScript = (service: string, engine: ComposerEngine) =>
   }
   if(!window.__MACTRANSLATE_COMPOSER_BRIDGE_R14__){
     window.__MACTRANSLATE_COMPOSER_BRIDGE_R14__=true;
+    // Tells the page-wide Chinese guard (webview/chinese-send-guard) that this
+    // page's marked composer and send button are handled here.
+    document.documentElement.dataset.mactranslateBridge='1';
     window.__MACTRANSLATE_PENDING_SEND_R14__=null;
     window.__MACTRANSLATE_SEND_BYPASS_R14__=false;
     window.__MACTRANSLATE_COMPOSING_R14__=false;
@@ -651,10 +668,7 @@ const composerBridgeScript = (service: string, engine: ComposerEngine) =>
       const node=composer();
       if(node&&(event.target===node||node.contains?.(event.target)))window.__MACTRANSLATE_COMPOSING_R14__=true;
     },true);
-    document.addEventListener('compositionend',event=>{
-      const node=composer();
-      if(node&&(event.target===node||node.contains?.(event.target)))window.__MACTRANSLATE_COMPOSING_R14__=false;
-    },true);
+    document.addEventListener('compositionend',()=>{window.__MACTRANSLATE_COMPOSING_R14__=false;},true);
     document.addEventListener('keydown',event=>{
       if(window.__MACTRANSLATE_SEND_BYPASS_R14__)return;
       if(event.key!=='Enter'||event.shiftKey||event.altKey||event.ctrlKey||event.metaKey||event.isComposing||window.__MACTRANSLATE_COMPOSING_R14__)return;
@@ -687,6 +701,9 @@ const composerBridgeScript = (service: string, engine: ComposerEngine) =>
   }
   const node=composer();
   if(!node){clearPreview();return {text:'',direction:'',isComposing:false,translationReady:false,pendingSend:''};}
+  if(node.dataset.mactranslateComposer!=='1')node.dataset.mactranslateComposer='1';
+  const ownSend=sendButton();
+  if(ownSend&&ownSend.dataset.mactranslateSend!=='1')ownSend.dataset.mactranslateSend='1';
   const text=read(node);
   const direction=directionFor(text);
   const isComposing=Boolean(window.__MACTRANSLATE_COMPOSING_R14__);
@@ -873,15 +890,8 @@ const fillSentenceMeanings = async (
   );
 };
 
-const composerApplyScript = (
-  service: string,
-  sourceText: string,
-  translated: ComposerTranslation,
-) => String.raw`
-(() => {
-  const service=${JSON.stringify(service)};
-  const sourceText=${JSON.stringify(sourceText)};
-  const translated=${JSON.stringify(translated)};
+// Finds and reads the main composer; shared by the apply and check scripts.
+const composerFinderScript = (service: string) => String.raw`
   const clean=value=>String(value??'').replace(/[\u200B\u200C\u200D\u2060\uFEFF]/g,'').replace(/\u00a0/g,' ').replace(/\r\n?/g,'\n').trim();
   const isComposer=node=>Boolean(node&&node.matches?.('textarea,input,[contenteditable="true"],[contenteditable="plaintext-only"]'));
   const composer=()=>{
@@ -903,6 +913,18 @@ const composerApplyScript = (
     return candidates[0]||null;
   };
   const read=node=>clean('value' in node?node.value:(node.innerText||node.textContent));
+`;
+
+const composerApplyScript = (
+  service: string,
+  sourceText: string,
+  translated: ComposerTranslation,
+) => String.raw`
+(() => {
+  const service=${JSON.stringify(service)};
+  const sourceText=${JSON.stringify(sourceText)};
+  const translated=${JSON.stringify(translated)};
+${composerFinderScript(service)}
   const sendButton=()=>{
     const selectors=service==='telegram'
       ? ['button.Button.send','button[aria-label="Send"]','button[aria-label*="Send" i]','.send-button']
@@ -1063,9 +1085,59 @@ const composerApplyScript = (
   if(pending==='click'){
     const button=sendButton();
     const rect=button?.getBoundingClientRect?.();
-    if(rect&&rect.width>0&&rect.height>0)return {applied:true,send:'click',outgoing:nativeOutgoing,x:rect.left+rect.width/2,y:rect.top+rect.height/2};
+    if(rect&&rect.width>0&&rect.height>0)return {applied:true,send:'click',outgoing:nativeOutgoing,expected:outgoing,x:rect.left+rect.width/2,y:rect.top+rect.height/2};
   }
-  return {applied:true,send:'keyboard',outgoing:nativeOutgoing};
+  return {applied:true,send:'keyboard',outgoing:nativeOutgoing,expected:outgoing};
+})()
+`;
+
+// Before pressing Enter: the composer must hold no Chinese.
+const composerCheckScript = (service: string) => String.raw`
+(() => {
+  const service=${JSON.stringify(service)};
+${composerFinderScript(service)}
+  const node=composer();
+  const text=node?read(node):'';
+  return {ok:Boolean(text)&&!/[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/u.test(text)};
+})()
+`;
+
+// Select the composer's whole text again, for a second native insert.
+const composerSelectScript = (service: string) => String.raw`
+(() => {
+  const service=${JSON.stringify(service)};
+${composerFinderScript(service)}
+  const node=composer();
+  if(!node)return false;
+  node.focus();
+  if(node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement){node.select();return true;}
+  const selection=getSelection();
+  const range=document.createRange();
+  range.selectNodeContents(node);
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+  return true;
+})()
+`;
+
+const composerSendFailedScript = (service: string) => String.raw`
+(() => {
+  const service=${JSON.stringify(service)};
+${composerFinderScript(service)}
+  window.__MACTRANSLATE_SEND_BYPASS_R14__=false;
+  window.__MACTRANSLATE_PENDING_SEND_R14__=null;
+  const node=composer();
+  const rect=node?.getBoundingClientRect?.();
+  document.querySelector('.mactranslate-chinese-blocked')?.remove();
+  const note=document.createElement('div');
+  note.className='mactranslate-chinese-blocked';
+  note.textContent='英文没能替换掉中文，未发送';
+  note.style.cssText='position:fixed;z-index:2147483647;padding:4px 10px;border-radius:6px;background:#ff3b30;color:#fff;font:12px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;pointer-events:none;';
+  note.style.left=Math.max(8,rect?.left||8)+'px';
+  note.style.top=Math.max(8,(rect?.top||40)-30)+'px';
+  (document.body||document.documentElement).appendChild(note);
+  setTimeout(()=>note.remove(),4000);
+  return true;
 })()
 `;
 
@@ -1237,6 +1309,35 @@ const processComposer = async (service: string, contents: WebContents) => {
     } else {
       await new Promise(resolve => setTimeout(resolve, 20));
     }
+
+    // No Chinese may be sent: the composer must hold only the translation
+    // before Enter/Send. One more select-and-insert, then give up unsent.
+    const composerClean = async () =>
+      Boolean(
+        (await contents.executeJavaScript(composerCheckScript(service), true))
+          ?.ok,
+      );
+    if (!(await composerClean())) {
+      const retryText = applied.expected ?? applied.outgoing ?? '';
+      if (
+        retryText.trim() &&
+        !contents.isDestroyed() &&
+        (await contents.executeJavaScript(composerSelectScript(service), true))
+      ) {
+        await new Promise(resolve => setTimeout(resolve, 8));
+        contents.insertText(retryText);
+        await new Promise(resolve => setTimeout(resolve, 32));
+      }
+      if (contents.isDestroyed()) return;
+      if (!(await composerClean())) {
+        await contents.executeJavaScript(
+          composerSendFailedScript(service),
+          true,
+        );
+        return;
+      }
+    }
+    if (contents.isDestroyed()) return;
 
     if (
       applied.send === 'click' &&
