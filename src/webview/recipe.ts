@@ -164,6 +164,15 @@ if (
 }
 
 
+// Telegram: MacTranslate translates Telegram Web A only, so the K version is
+// always reopened as A (the page Telegram's own "switch to A" opens).
+if (
+  location.hostname === 'web.telegram.org' &&
+  /^\/k(?:\/|$)/i.test(location.pathname)
+) {
+  location.replace('https://web.telegram.org/a/');
+}
+
 // Vendor runtime compatibility and last-resort noise handling.
 // Rule: fix behavior first. Suppress only exact upstream messages that cannot be
 // fixed from a wrapper because their owning web-app implementation is closed.

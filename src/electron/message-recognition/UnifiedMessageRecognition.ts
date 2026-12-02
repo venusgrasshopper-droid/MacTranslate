@@ -626,7 +626,7 @@ function detectService(url: string): ServiceName | null {
   if (/^https:\/\/web\.whatsapp\.com(?:\/|$)/i.test(url)) return 'whatsapp';
   if (/^https:\/\/web\.telegram\.org\/a(?:\/|$)/i.test(url)) return 'telegram';
   if (
-    /^https:\/\/(?:teams\.cloud\.microsoft|teams\.microsoft|teams\.live)\.com(?:\/|$)/i.test(
+    /^https:\/\/(?:teams\.cloud\.microsoft|teams\.microsoft\.com|teams\.live\.com)(?:\/|$)/i.test(
       url,
     )
   ) {
