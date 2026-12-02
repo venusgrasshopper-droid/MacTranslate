@@ -67,6 +67,10 @@ import generatedTranslations from './i18n/translations';
 import { darkThemeGrayDarkest } from './themes/legacy';
 
 const debug = require('./preload-safe-debug')('Ferdium:App');
+
+// Blocks any send containing Chinese; also the service pages' first preload
+// import (webview/recipe.ts).
+const chineseSendGuardPreload = join(__dirname, 'webview', 'chinese-send-guard.js');
 const isSignalSmokeTest = process.argv.includes('--signal-smoke-test');
 
 // Signal registers custom protocols and its embedded main-process services
@@ -418,7 +422,12 @@ const createWindow = () => {
             overrideBrowserWindowOptions: {
               parent: mainWindow,
               fullscreenable: false,
-              webPreferences: { session: contents.session },
+              // Popped-out service windows (e.g. a Teams chat) get the same
+              // no-Chinese send guard as the service page.
+              webPreferences: {
+                session: contents.session,
+                preload: chineseSendGuardPreload,
+              },
             },
           };
         }
@@ -1272,6 +1281,7 @@ ipcMain.on('open-browser-window', (_e, { url, serviceId }) => {
     fullscreenable: false,
     webPreferences: {
       session: serviceSession,
+      preload: chineseSendGuardPreload,
     },
   });
   enableWebContents(child.webContents);

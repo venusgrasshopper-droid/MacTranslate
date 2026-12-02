@@ -394,19 +394,19 @@ const composerBridgeScript = (service: string, engine: ComposerEngine) =>
   };
   const read=node=>clean('value' in node?node.value:(node.innerText||node.textContent));
   const directionFor=text=>{
-    if(/[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/u.test(text))return 'zh-en';
+    if(/[\u2E80-\u2FDF\u3000-\u303F\u3100-\u312F\u31A0-\u31BF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF\u{20000}-\u{2FA1F}]/u.test(text))return 'zh-en';
     if(/[A-Za-z]/u.test(text))return 'en-zh';
     return '';
   };
   const directionLabel=direction=>direction==='zh-en'?'中文 → English':'English → 中文';
   const sendButton=()=>{
     const selectors=service==='telegram'
-      ? ['button.Button.send','button[aria-label="Send"]','button[aria-label*="Send" i]','.send-button']
+      ? ['button.Button.send','button[aria-label="Send"]','button[aria-label*="Send" i]','button[aria-label*="发送"]','.send-button']
       : service==='signal'
-        ? ['.module-composition-area__send-button','button[aria-label*="Send" i]']
+        ? ['.module-composition-area__send-button','button[aria-label*="Send" i]','button[aria-label*="发送"]']
         : service==='whatsapp'
-          ? ['button[aria-label="Send"]','button[aria-label*="Send" i]','span[data-icon="send"]']
-          : ['button[data-tid="send-button"]','button[data-tid*="send" i]','button[aria-label*="Send" i]'];
+          ? ['button[aria-label="Send"]','button[aria-label*="Send" i]','button[aria-label="发送"]','button[aria-label*="发送"]','span[data-icon="send"]','span[data-icon="wds-ic-send-filled"]','span[data-icon*="send"]']
+          : ['button[data-tid="send-button"]','button[data-tid*="send" i]','button[aria-label*="Send" i]','button[aria-label*="发送"]'];
     for(const selector of selectors){
       const node=document.querySelector(selector);
       if(!node)continue;
@@ -634,7 +634,7 @@ const composerBridgeScript = (service: string, engine: ComposerEngine) =>
       const button=event.target.closest?.('button,[role="button"],span[data-icon]');
       if(!button)return;
       const name=((button.getAttribute('aria-label')||'')+' '+(button.getAttribute('data-icon')||'')+' '+(button.getAttribute('data-tid')||'')+' '+(button.getAttribute('data-testid')||'')+' '+(button.getAttribute('title')||'')+' '+String(button.className||'')).toLowerCase();
-      if(!/send|发送/.test(name))return;
+      if(!/(?:^|[^a-z])send(?:$|[^a-z])|sendbutton|sendmessage|发送|傳送|送出/.test(name))return;
       const main=composer();
       if(main&&hasChinese(read(main))){
         // Only the send button the translate-then-send flow knows may go on
@@ -927,12 +927,12 @@ const composerApplyScript = (
 ${composerFinderScript(service)}
   const sendButton=()=>{
     const selectors=service==='telegram'
-      ? ['button.Button.send','button[aria-label="Send"]','button[aria-label*="Send" i]','.send-button']
+      ? ['button.Button.send','button[aria-label="Send"]','button[aria-label*="Send" i]','button[aria-label*="发送"]','.send-button']
       : service==='signal'
-        ? ['.module-composition-area__send-button','button[aria-label*="Send" i]']
+        ? ['.module-composition-area__send-button','button[aria-label*="Send" i]','button[aria-label*="发送"]']
         : service==='whatsapp'
-          ? ['button[aria-label="Send"]','button[aria-label*="Send" i]','span[data-icon="send"]']
-          : ['button[data-tid="send-button"]','button[data-tid*="send" i]','button[aria-label*="Send" i]'];
+          ? ['button[aria-label="Send"]','button[aria-label*="Send" i]','button[aria-label="发送"]','button[aria-label*="发送"]','span[data-icon="send"]','span[data-icon="wds-ic-send-filled"]','span[data-icon*="send"]']
+          : ['button[data-tid="send-button"]','button[data-tid*="send" i]','button[aria-label*="Send" i]','button[aria-label*="发送"]'];
     for(const selector of selectors){const node=document.querySelector(selector);if(node)return node.matches?.('button')?node:(node.closest?.('button')||node);}
     return null;
   };
@@ -941,7 +941,7 @@ ${composerFinderScript(service)}
   if(!node||read(node)!==sourceText)return {applied:false};
   const value=preview?.querySelector('.mactranslate-composer-translation-text');
   const label=preview?.querySelector('.mactranslate-composer-translation-label');
-  const chineseSource=/[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/u.test(sourceText);
+  const chineseSource=/[\u2E80-\u2FDF\u3000-\u303F\u3100-\u312F\u31A0-\u31BF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF\u{20000}-\u{2FA1F}]/u.test(sourceText);
   const direction=chineseSource?'中文 → English':'English → 中文';
   // Once the final translation is shown, a later Google result for the same
   // text (preview poll, failure, block) leaves it as it is.
@@ -954,7 +954,7 @@ ${composerFinderScript(service)}
   // English is sent as typed; only Chinese has to come out as clean English.
   const blocked=!chineseSource||keepFinal?'':failed
     ? (translated.message||'翻译失败')
-    : /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/u.test(translated.translatedText) ? '译文仍含中文' : '';
+    : /[\u2E80-\u2FDF\u3000-\u303F\u3100-\u312F\u31A0-\u31BF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF\u{20000}-\u{2FA1F}]/u.test(translated.translatedText) ? '译文仍含中文' : '';
   if(failed&&!chineseSource){
     if(label)label.textContent=direction;
     if(value)value.textContent='参考译文失败：'+(translated.message||'翻译失败');
@@ -1026,7 +1026,7 @@ ${composerFinderScript(service)}
   const outgoing=preview?.dataset.mactranslateAppliedSource===sourceText&&preview?.dataset.mactranslateAppliedText
     ? preview.dataset.mactranslateAppliedText
     : translated.translatedText;
-  if(/[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/u.test(outgoing)){
+  if(/[\u2E80-\u2FDF\u3000-\u303F\u3100-\u312F\u31A0-\u31BF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF\u{20000}-\u{2FA1F}]/u.test(outgoing)){
     if(value)value.textContent='无法发送：译文仍含中文';
     if(preview){preview.style.borderLeftColor='#ff9f0a';preview.dataset.mactranslateBlockedSource=sourceText;}
     window.__MACTRANSLATE_PENDING_SEND_R14__=null;
@@ -1098,7 +1098,7 @@ const composerCheckScript = (service: string) => String.raw`
 ${composerFinderScript(service)}
   const node=composer();
   const text=node?read(node):'';
-  return {ok:Boolean(text)&&!/[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/u.test(text)};
+  return {ok:Boolean(text)&&!/[\u2E80-\u2FDF\u3000-\u303F\u3100-\u312F\u31A0-\u31BF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF\u{20000}-\u{2FA1F}]/u.test(text)};
 })()
 `;
 
@@ -1180,7 +1180,7 @@ const fillComposerMeanings = (
   }
 };
 
-const HAN_TEXT = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/u;
+const HAN_TEXT = /[\u2E80-\u2FDF\u3000-\u303F\u3100-\u312F\u31A0-\u31BF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF\u{20000}-\u{2FA1F}]/u;
 
 // First Enter on Chinese: Gemini's translation is shown in the preview.
 // When Gemini fails or takes longer than 15 s, Google's translation is shown

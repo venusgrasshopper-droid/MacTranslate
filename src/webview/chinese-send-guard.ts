@@ -5,10 +5,15 @@
 // and the send button of the composer it marks are left to it: it replaces the
 // Chinese with the translation and blocks any send that still has Chinese.
 
-const HAN = /[㐀-䶿一-鿿豈-﫿]/u;
+// Han characters plus Chinese punctuation, full-width forms and radicals.
+const HAN =
+  /[\u2E80-\u2FDF\u3000-\u303F\u3100-\u312F\u31A0-\u31BF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF\u{20000}-\u{2FA1F}]/u;
 const EDITABLE =
   'textarea,input,[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"]';
-const SEND_WORDS = /send|发送|傳送|送出|发出/i;
+// "send" as a word (send, send-button, Send message), not sender/sending.
+const SEND_LABEL =
+  /(?:^|[^a-z])send(?:$|[^a-z])|sendbutton|sendmessage|发送|傳送|送出|发出/;
+const SEND_TEXT = /^(?:send|发送|傳送|送出|发出)$/i;
 
 const textOf = (element: Element): string =>
   element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
@@ -82,26 +87,45 @@ const onEnter = (event: KeyboardEvent) => {
   if (event.type === 'keydown') warn(field);
 };
 
-const visibleChineseField = (scope: ParentNode): Element | null =>
-  [...scope.querySelectorAll(EDITABLE)].find(
-    element => element.getClientRects().length > 0 && hasChinese(element),
-  ) || null;
+const visibleFields = (scope: ParentNode): Element[] =>
+  [...scope.querySelectorAll(EDITABLE)].filter(
+    element =>
+      element.getClientRects().length > 0 && !isSearchField(element),
+  );
 
-// A send button pressed while a field holds Chinese sends nothing.
-const SEND_CONTROL = 'button,[role="button"],a,input[type="submit"],span[data-icon],div[aria-label]';
+const visibleChineseField = (scope: ParentNode): Element | null =>
+  visibleFields(scope).find(element => hasChinese(element)) || null;
+
+// The text a send button sends: the fields in the nearest block around the
+// button that has any (the composer bar, a dialog, a form).
+const fieldsOfControl = (control: Element): Element[] => {
+  for (let block = control.parentElement; block; block = block.parentElement) {
+    const fields = visibleFields(block);
+    if (fields.length > 0) return fields;
+  }
+  return [];
+};
+
+// A send button pressed while a field holds Chinese sends nothing. Clicks in
+// text fields and on other controls (chat list, menus) are left alone.
+const SEND_CONTROL =
+  'button,[role="button"],input[type="submit"],input[type="button"],span[data-icon]';
 const onPress = (event: Event) => {
+  if (editableOf(event.target)) return;
   const control =
     event.target instanceof Element
       ? event.target.closest(SEND_CONTROL)
       : null;
   if (!control) return;
-  const name = `${labelOf(control)} ${String((control as HTMLElement).className || '')} ${
-    (control.textContent || '').length <= 20 ? control.textContent : ''
-  }`;
-  if (!SEND_WORDS.test(name)) return;
-  const scope =
-    control.closest('[role="dialog"],[aria-modal="true"],form') || document;
-  const field = visibleChineseField(scope) || visibleChineseField(document);
+  const label = `${labelOf(control)} ${String(
+    (control as HTMLElement).className || '',
+  )}`.toLowerCase();
+  const text = (
+    control instanceof HTMLInputElement ? control.value : control.textContent || ''
+  ).trim();
+  if (!SEND_LABEL.test(label) && !SEND_TEXT.test(text)) return;
+  const field =
+    fieldsOfControl(control).find(element => hasChinese(element)) || null;
   if (!field) return;
   if (
     bridgeActive() &&
