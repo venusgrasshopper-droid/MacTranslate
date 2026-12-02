@@ -400,6 +400,11 @@ const composerBridgeScript = (service: string, engine: ComposerEngine) =>
   };
   const directionLabel=direction=>direction==='zh-en'?'中文 → English':'English → 中文';
   const sendButton=()=>{
+    // Telegram's main button sends, saves an edit or sends with a forward.
+    if(service==='telegram'){
+      const main=composer()?.closest?.('.Composer')?.querySelector?.('button.main-button')||document.querySelector('button[data-testid="composer-main-button"]');
+      if(main)return main;
+    }
     const selectors=service==='telegram'
       ? ['button.Button.send','button[aria-label="Send"]','button[aria-label*="Send" i]','button[aria-label*="发送"]','.send-button']
       : service==='signal'
@@ -926,6 +931,11 @@ const composerApplyScript = (
   const translated=${JSON.stringify(translated)};
 ${composerFinderScript(service)}
   const sendButton=()=>{
+    // Telegram's main button sends, saves an edit or sends with a forward.
+    if(service==='telegram'){
+      const main=composer()?.closest?.('.Composer')?.querySelector?.('button.main-button')||document.querySelector('button[data-testid="composer-main-button"]');
+      if(main)return main;
+    }
     const selectors=service==='telegram'
       ? ['button.Button.send','button[aria-label="Send"]','button[aria-label*="Send" i]','button[aria-label*="发送"]','.send-button']
       : service==='signal'

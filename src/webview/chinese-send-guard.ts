@@ -14,6 +14,14 @@ const EDITABLE =
 const SEND_LABEL =
   /(?:^|[^a-z])send(?:$|[^a-z])|sendbutton|sendmessage|发送|傳送|送出|发出/;
 const SEND_TEXT = /^(?:send|发送|傳送|送出|发出)$/i;
+// Send-menu items (Send Without Sound, Schedule Message, Send When Online…).
+const SEND_MENU =
+  /(?:^|[^a-z])send(?:$|[^a-z])|schedule|reminder|发送|傳送|送出|发出|定时|定時|排程|提醒/i;
+// The confirm button of a message edit (Done, Save, a check mark).
+const CONFIRM_TEXT = /^(?:done|save|ok|完成|保存|儲存|确定|確定)$/i;
+// Check-mark icons, not the message status ticks (msg-check, msg-dblcheck).
+const isConfirmIcon = (name: string) =>
+  /check|accept|done/.test(name) && !/^msg-|status/.test(name);
 
 const textOf = (element: Element): string =>
   element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
@@ -106,10 +114,16 @@ const fieldsOfControl = (control: Element): Element[] => {
   return [];
 };
 
-// A send button pressed while a field holds Chinese sends nothing. Clicks in
-// text fields and on other controls (chat list, menus) are left alone.
+const isRichEditor = (element: Element) =>
+  !(element instanceof HTMLInputElement) &&
+  !(element instanceof HTMLTextAreaElement);
+
+// A send button pressed (or right-clicked for its send menu) while a field
+// holds Chinese sends nothing; so do send-menu items and the confirm button of
+// a message edit. Clicks in text fields and on other controls (chat list,
+// menus) are left alone.
 const SEND_CONTROL =
-  'button,[role="button"],input[type="submit"],input[type="button"],span[data-icon]';
+  'button,[role="button"],[role="menuitem"],input[type="submit"],input[type="button"],span[data-icon]';
 const onPress = (event: Event) => {
   if (editableOf(event.target)) return;
   const control =
@@ -123,11 +137,29 @@ const onPress = (event: Event) => {
   const text = (
     control instanceof HTMLInputElement ? control.value : control.textContent || ''
   ).trim();
-  if (!SEND_LABEL.test(label) && !SEND_TEXT.test(text)) return;
-  const field =
-    fieldsOfControl(control).find(element => hasChinese(element)) || null;
+  const icons = [control, ...control.querySelectorAll('[data-icon]')]
+    .map(element => (element.getAttribute('data-icon') || '').toLowerCase())
+    .filter(Boolean);
+  const menuItem = control.matches('[role="menuitem"]');
+  const send = menuItem
+    ? SEND_MENU.test(`${label} ${text}`)
+    : SEND_LABEL.test(label) || SEND_TEXT.test(text);
+  const confirm =
+    !menuItem &&
+    (CONFIRM_TEXT.test(text) ||
+      CONFIRM_TEXT.test(control.getAttribute('aria-label') || '') ||
+      icons.some(name => isConfirmIcon(name)) ||
+      /accept/.test(String((control as HTMLElement).className || '')));
+  if (!send && !confirm) return;
+  // A menu floats away from its composer: any field on the page counts.
+  const fields = (
+    menuItem ? visibleFields(document) : fieldsOfControl(control)
+  ).filter(element => hasChinese(element));
+  // A confirm button only counts next to a message editor, not a name field.
+  const field = (send ? fields : fields.filter(isRichEditor))[0] || null;
   if (!field) return;
   if (
+    event.type !== 'contextmenu' &&
     bridgeActive() &&
     control.closest('[data-mactranslate-send="1"]') &&
     field.closest('[data-mactranslate-composer="1"]')
@@ -135,7 +167,7 @@ const onPress = (event: Event) => {
     return;
   }
   blockEvent(event);
-  if (event.type === 'click') warn(field);
+  if (event.type === 'click' || event.type === 'contextmenu') warn(field);
 };
 
 const onSubmit = (event: Event) => {
@@ -155,6 +187,7 @@ for (const type of [
   'pointerup',
   'mouseup',
   'click',
+  'contextmenu',
 ] as const) {
   window.addEventListener(type, onPress, true);
 }
